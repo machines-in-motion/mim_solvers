@@ -786,9 +786,10 @@ void SolverCSQP::backwardPass() {
     Qxx_[t].diagonal().array() += sigma_;
     if (t > 0 && nc != 0) {
       tmp_rhoGx_mat_[t].noalias() = rho_vec_[t].asDiagonal() * d->Gx;
-      Qxx_[t].noalias() += d->Gx.transpose() * tmp_rhoGx_mat_[t];
+      Qxx_[t].triangularView<Eigen::Upper>() +=
+          d->Gx.transpose() * tmp_rhoGx_mat_[t];
     }
-    Qxx_[t].noalias() += FxTVxx_p_ * d->Fx;
+    Qxx_[t].triangularView<Eigen::Upper>() += FxTVxx_p_ * d->Fx;
     profiler_Qxx.stop();
 
     if (nu != 0) {
@@ -804,10 +805,11 @@ void SolverCSQP::backwardPass() {
       profiler_Quu.start();
       Quu_[t] = d->Luu;
       Quu_[t].diagonal().array() += sigma_;
-      Quu_[t].noalias() += FuTVxx_p_[t] * d->Fu;
+      Quu_[t].triangularView<Eigen::Lower>() += FuTVxx_p_[t] * d->Fu;
       if (nc != 0) {
         tmp_rhoGu_mat_[t].noalias() = rho_vec_[t].asDiagonal() * d->Gu;
-        Quu_[t].noalias() += d->Gu.transpose() * tmp_rhoGu_mat_[t];
+        Quu_[t].triangularView<Eigen::Lower>() +=
+            d->Gu.transpose() * tmp_rhoGu_mat_[t];
       }
       if (!std::isnan(dreg_)) {
         Quu_[t].diagonal().array() += dreg_;
@@ -822,6 +824,11 @@ void SolverCSQP::backwardPass() {
       Qxu_[t].noalias() += FxTVxx_p_ * d->Fu;
       profiler_Qxu.stop();
     }
+    // Qxx and Quu are symmetric: one triangle computed, mirrored
+    Qxx_[t].triangularView<Eigen::StrictlyLower>() = Qxx_[t].transpose();
+    if (nu != 0) {
+      Quu_[t].triangularView<Eigen::StrictlyUpper>() = Quu_[t].transpose();
+    }
     computeGains(t);
     Vx_[t] = Qx_[t];
     Vxx_[t] = Qxx_[t];
@@ -831,11 +838,11 @@ void SolverCSQP::backwardPass() {
       Vx_[t].noalias() -= K_[t].transpose() * Qu_[t];
       profiler_Vx.stop();
       profiler_Vxx.start();
-      Vxx_[t].noalias() -= Qxu_[t] * K_[t];
+      Vxx_[t].triangularView<Eigen::Upper>() -= Qxu_[t] * K_[t];
       profiler_Vxx.stop();
     }
-    Vxx_tmp_ = 0.5 * (Vxx_[t] + Vxx_[t].transpose());
-    Vxx_[t] = Vxx_tmp_;
+    // Vxx is symmetric: its upper triangle, mirrored
+    Vxx_[t].triangularView<Eigen::StrictlyLower>() = Vxx_[t].transpose();
     if (!std::isnan(preg_)) {
       Vxx_[t].diagonal().array() += preg_;
     }
@@ -895,7 +902,7 @@ void SolverCSQP::backwardPass_without_constraints() {
     profiler_Qxx.start();
     Qxx_[t] = d->Lxx;
 
-    Qxx_[t].noalias() += FxTVxx_p_ * d->Fx;
+    Qxx_[t].triangularView<Eigen::Upper>() += FxTVxx_p_ * d->Fx;
     profiler_Qxx.stop();
     if (nu != 0) {
       FuTVxx_p_[t].noalias() = d->Fu.transpose() * Vxx_p;
@@ -906,7 +913,7 @@ void SolverCSQP::backwardPass_without_constraints() {
       profiler_Qu.stop();
       profiler_Quu.start();
       Quu_[t] = d->Luu;
-      Quu_[t].noalias() += FuTVxx_p_[t] * d->Fu;
+      Quu_[t].triangularView<Eigen::Lower>() += FuTVxx_p_[t] * d->Fu;
       profiler_Quu.stop();
       profiler_Qxu.start();
       Qxu_[t] = d->Lxu;
@@ -918,6 +925,11 @@ void SolverCSQP::backwardPass_without_constraints() {
       }
     }
 
+    // Qxx and Quu are symmetric: one triangle computed, mirrored
+    Qxx_[t].triangularView<Eigen::StrictlyLower>() = Qxx_[t].transpose();
+    if (nu != 0) {
+      Quu_[t].triangularView<Eigen::StrictlyUpper>() = Quu_[t].transpose();
+    }
     computeGains(t);
 
     Vx_[t] = Qx_[t];
@@ -926,11 +938,11 @@ void SolverCSQP::backwardPass_without_constraints() {
       // Quuk_[t].noalias() = Quu_[t] * k_[t];
       Vx_[t].noalias() -= K_[t].transpose() * Qu_[t];
       profiler_Vxx.start();
-      Vxx_[t].noalias() -= Qxu_[t] * K_[t];
+      Vxx_[t].triangularView<Eigen::Upper>() -= Qxu_[t] * K_[t];
       profiler_Vxx.stop();
     }
-    Vxx_tmp_ = 0.5 * (Vxx_[t] + Vxx_[t].transpose());
-    Vxx_[t] = Vxx_tmp_;
+    // Vxx is symmetric: its upper triangle, mirrored
+    Vxx_[t].triangularView<Eigen::StrictlyLower>() = Vxx_[t].transpose();
 
     if (!std::isnan(preg_)) {
       Vxx_[t].diagonal().array() += preg_;
@@ -994,7 +1006,8 @@ void SolverCSQP::backwardPass_mt() {
     Qxx_[t].diagonal().array() += sigma_;
     if (t > 0 && nc != 0) {
       tmp_rhoGx_mat_[t].noalias() = rho_vec_[t].asDiagonal() * d->Gx;
-      Qxx_[t].noalias() += d->Gx.transpose() * tmp_rhoGx_mat_[t];
+      Qxx_[t].triangularView<Eigen::Upper>() +=
+          d->Gx.transpose() * tmp_rhoGx_mat_[t];
     }
 
     if (nu != 0) {
@@ -1007,7 +1020,8 @@ void SolverCSQP::backwardPass_mt() {
       Quu_[t].diagonal().array() += sigma_;
       if (nc != 0) {
         tmp_rhoGu_mat_[t].noalias() = rho_vec_[t].asDiagonal() * d->Gu;
-        Quu_[t].noalias() += d->Gu.transpose() * tmp_rhoGu_mat_[t];
+        Quu_[t].triangularView<Eigen::Lower>() +=
+            d->Gu.transpose() * tmp_rhoGu_mat_[t];
       }
       if (!std::isnan(dreg_)) {
         Quu_[t].diagonal().array() += dreg_;
@@ -1028,18 +1042,23 @@ void SolverCSQP::backwardPass_mt() {
 
     const Eigen::MatrixXd& Vxx_p = Vxx_[t + 1];
     FxTVxx_p_.noalias() = d->Fx.transpose() * Vxx_p;
-    Qxx_[t].noalias() += FxTVxx_p_ * d->Fx;
+    Qxx_[t].triangularView<Eigen::Upper>() += FxTVxx_p_ * d->Fx;
 
     Vxx_fs_[t].noalias() = Vxx_[t + 1] * fs_[t + 1];
     tmp_Vx_ = Vxx_fs_[t] + Vx_[t + 1];
     Qx_[t].noalias() += d->Fx.transpose() * tmp_Vx_;
     if (nu != 0) {
       FuTVxx_p_[0].noalias() = d->Fu.transpose() * Vxx_p;
-      Quu_[t].noalias() += FuTVxx_p_[0] * d->Fu;
+      Quu_[t].triangularView<Eigen::Lower>() += FuTVxx_p_[0] * d->Fu;
       Qu_[t].noalias() += d->Fu.transpose() * tmp_Vx_;
       Qxu_[t].noalias() += FxTVxx_p_ * d->Fu;
     }
 
+    // Qxx and Quu are symmetric: one triangle computed, mirrored
+    Qxx_[t].triangularView<Eigen::StrictlyLower>() = Qxx_[t].transpose();
+    if (nu != 0) {
+      Quu_[t].triangularView<Eigen::StrictlyUpper>() = Quu_[t].transpose();
+    }
     computeGains(t);
     Vx_[t] = Qx_[t];
     Vxx_[t] = Qxx_[t];
@@ -1047,14 +1066,10 @@ void SolverCSQP::backwardPass_mt() {
       // Quuk_[t].noalias() = Quu_[t] * k_[t];
       Vx_[t].noalias() -= K_[t].transpose() * Qu_[t];
 
-      Vxx_[t].noalias() -= Qxu_[t] * K_[t];
+      Vxx_[t].triangularView<Eigen::Upper>() -= Qxu_[t] * K_[t];
     }
-    // The commented version is theoretically slower.
-    // Vxx_tmp_ = 0.5 * (Vxx_[t] + Vxx_[t].transpose());
-    Vxx_tmp_.triangularView<Eigen::Upper>() =
-        (0.5 * (Vxx_[t] + Vxx_[t].transpose())).triangularView<Eigen::Upper>();
-    // Vxx_[t] = Vxx_tmp_;
-    Vxx_[t] = Vxx_tmp_.selfadjointView<Eigen::Upper>();
+    // Vxx is symmetric: its upper triangle, mirrored
+    Vxx_[t].triangularView<Eigen::StrictlyLower>() = Vxx_[t].transpose();
 
     if (!std::isnan(preg_)) {
       Vxx_[t].diagonal().array() += preg_;
