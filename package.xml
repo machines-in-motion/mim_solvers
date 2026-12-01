@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <package format="3">
   <name>mim_solvers</name>
-  <version>0.3.0</version>
+  <version>1.0.0</version>
   <description>Numerical solvers of the Machines in Motion Laboratory.</description>
   <maintainer email="sk8001@nyu.edu">Sébastien Kleff</maintainer>
   <author email="sk8001@nyu.edu">Sébastien Kleff</author>
@@ -17,8 +17,8 @@
 
   <depend>crocoddyl</depend>
   <depend>eigenpy</depend>
-  <depend>example-robot-data</depend>
-  <depend>jrl-cmakemodules</depend>
+  <depend>example_robot_descriptions</depend>
+  <depend>jrl_cmakemodules</depend>
 
   <buildtool_depend>cmake</buildtool_depend>
   <export>

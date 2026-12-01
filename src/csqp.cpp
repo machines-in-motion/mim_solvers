@@ -53,6 +53,7 @@ SolverCSQP::SolverCSQP(std::shared_ptr<crocoddyl::ShootingProblem> problem)
   tmp_Vx_.resize(ndx);
   tmp_Vx_.setZero();
   tmp_vec_x_.resize(ndx);
+  dx_step_.resize(ndx);
   tmp_vec_x_.setZero();
 
   tmp_Cdx_Cdu_.resize(T + 1);
@@ -474,13 +475,16 @@ void SolverCSQP::computeDirection(const bool /*recalcDiff*/) {
       max_solve_time_reached_ = true;
       break;
     }
-    if (qp_iters_ % rho_update_interval_ == 1 || rho_update_interval_ == 1) {
+    // Factorize for a new linearization (first iteration) or a new rho; the
+    // other iterations reuse the factorization.
+    if (qp_iters_ == 1 || rho_changed_) {
 #ifdef CROCODDYL_WITH_MULTITHREADING
       if (problem_->get_nthreads() > 1)
         backwardPass_mt();
       else
 #endif  // CROCODDYL_WITH_MULTITHREADING
         backwardPass();
+      rho_changed_ = false;
     } else {
 #ifdef CROCODDYL_WITH_MULTITHREADING
       if (problem_->get_nthreads() > 1)
@@ -494,7 +498,7 @@ void SolverCSQP::computeDirection(const bool /*recalcDiff*/) {
     update_rho_vec(qp_iters_);
 
     // Because (eps_rel=0) x inf = NaN
-    if (qp_iters_ % rho_update_interval_ == 0) {
+    if (is_termination_check(qp_iters_)) {
       if (with_qp_callbacks_) {
         printQPCallbacks(qp_iters_);
       }
@@ -516,6 +520,35 @@ void SolverCSQP::computeDirection(const bool /*recalcDiff*/) {
   // MIM_SOLVERS_EIGEN_MALLOC_ALLOWED();
 }
 
+void SolverCSQP::set_rho_min(const double rho_min) {
+  if (rho_min <= 0. || rho_min > rho_max_) {
+    throw_pretty("Invalid argument: rho_min must be in (0, rho_max]");
+  }
+  rho_min_ = rho_min;
+}
+
+void SolverCSQP::set_rho_max(const double rho_max) {
+  if (rho_max < rho_min_) {
+    throw_pretty("Invalid argument: rho_max must be at least rho_min");
+  }
+  rho_max_ = rho_max;
+}
+
+void SolverCSQP::set_rho_sparse_base(const double rho_sparse_base) {
+  if (rho_sparse_base < rho_min_ || rho_sparse_base > rho_max_) {
+    throw_pretty(
+        "Invalid argument: rho_sparse_base must be in [rho_min, rho_max]");
+  }
+  rho_sparse_base_ = rho_sparse_base;
+}
+
+void SolverCSQP::reset_direction() {
+  for (auto& v : dx_) v.setZero();
+  for (auto& v : du_) v.setZero();
+  for (auto& v : dxtilde_) v.setZero();
+  for (auto& v : dutilde_) v.setZero();
+}
+
 void SolverCSQP::update_rho_vec(const int iter) {
   const double scale = std::sqrt((norm_primal_ * norm_dual_rel_) /
                                  (norm_dual_ * norm_primal_rel_));
@@ -531,6 +564,13 @@ void SolverCSQP::update_rho_vec(const int iter) {
   }
 }
 
+bool SolverCSQP::is_termination_check(const int iter) const {
+  const std::size_t interval = termination_check_interval_ != 0
+                                   ? termination_check_interval_
+                                   : rho_update_interval_;
+  return iter % static_cast<int>(interval) == 0;
+}
+
 void SolverCSQP::reset_rho_vec() {
   rho_sparse_ = rho_sparse_base_;
   apply_rho_update(rho_sparse_);
@@ -538,6 +578,7 @@ void SolverCSQP::reset_rho_vec() {
 
 void SolverCSQP::apply_rho_update(const double rho_sparse_tmp) {
   START_PROFILER("SolverCSQP::apply_rho_update");
+  rho_changed_ = true;
   const std::size_t T = this->problem_->get_T();
   const std::vector<std::shared_ptr<crocoddyl::ActionModelAbstract>>& models =
       problem_->get_runningModels();
@@ -628,7 +669,8 @@ void SolverCSQP::checkKKTConditions() {
 }
 
 void SolverCSQP::forwardPass(const double /*stepLength*/) {
-  auto profiler = crocoddyl::getProfiler().watcher("SolverCSQP::forwardPass");
+  static auto profiler =
+      crocoddyl::getProfiler().watcher("SolverCSQP::forwardPass");
   profiler.start();
 
   const std::size_t T = problem_->get_T();
@@ -647,7 +689,7 @@ void SolverCSQP::forwardPass(const double /*stepLength*/) {
 }
 
 void SolverCSQP::forwardPass_without_constraints() {
-  auto profiler = crocoddyl::getProfiler().watcher(
+  static auto profiler = crocoddyl::getProfiler().watcher(
       "SolverCSQP::forwardPass_without_constraints");
   profiler.start();
 
@@ -744,9 +786,10 @@ void SolverCSQP::backwardPass() {
     Qxx_[t].diagonal().array() += sigma_;
     if (t > 0 && nc != 0) {
       tmp_rhoGx_mat_[t].noalias() = rho_vec_[t].asDiagonal() * d->Gx;
-      Qxx_[t].noalias() += d->Gx.transpose() * tmp_rhoGx_mat_[t];
+      Qxx_[t].triangularView<Eigen::Upper>() +=
+          d->Gx.transpose() * tmp_rhoGx_mat_[t];
     }
-    Qxx_[t].noalias() += FxTVxx_p_ * d->Fx;
+    Qxx_[t].triangularView<Eigen::Upper>() += FxTVxx_p_ * d->Fx;
     profiler_Qxx.stop();
 
     if (nu != 0) {
@@ -762,10 +805,11 @@ void SolverCSQP::backwardPass() {
       profiler_Quu.start();
       Quu_[t] = d->Luu;
       Quu_[t].diagonal().array() += sigma_;
-      Quu_[t].noalias() += FuTVxx_p_[t] * d->Fu;
+      Quu_[t].triangularView<Eigen::Lower>() += FuTVxx_p_[t] * d->Fu;
       if (nc != 0) {
         tmp_rhoGu_mat_[t].noalias() = rho_vec_[t].asDiagonal() * d->Gu;
-        Quu_[t].noalias() += d->Gu.transpose() * tmp_rhoGu_mat_[t];
+        Quu_[t].triangularView<Eigen::Lower>() +=
+            d->Gu.transpose() * tmp_rhoGu_mat_[t];
       }
       if (!std::isnan(dreg_)) {
         Quu_[t].diagonal().array() += dreg_;
@@ -780,6 +824,11 @@ void SolverCSQP::backwardPass() {
       Qxu_[t].noalias() += FxTVxx_p_ * d->Fu;
       profiler_Qxu.stop();
     }
+    // Qxx and Quu are symmetric: one triangle computed, mirrored
+    Qxx_[t].triangularView<Eigen::StrictlyLower>() = Qxx_[t].transpose();
+    if (nu != 0) {
+      Quu_[t].triangularView<Eigen::StrictlyUpper>() = Quu_[t].transpose();
+    }
     computeGains(t);
     Vx_[t] = Qx_[t];
     Vxx_[t] = Qxx_[t];
@@ -789,11 +838,11 @@ void SolverCSQP::backwardPass() {
       Vx_[t].noalias() -= K_[t].transpose() * Qu_[t];
       profiler_Vx.stop();
       profiler_Vxx.start();
-      Vxx_[t].noalias() -= Qxu_[t] * K_[t];
+      Vxx_[t].triangularView<Eigen::Upper>() -= Qxu_[t] * K_[t];
       profiler_Vxx.stop();
     }
-    Vxx_tmp_ = 0.5 * (Vxx_[t] + Vxx_[t].transpose());
-    Vxx_[t] = Vxx_tmp_;
+    // Vxx is symmetric: its upper triangle, mirrored
+    Vxx_[t].triangularView<Eigen::StrictlyLower>() = Vxx_[t].transpose();
     if (!std::isnan(preg_)) {
       Vxx_[t].diagonal().array() += preg_;
     }
@@ -853,7 +902,7 @@ void SolverCSQP::backwardPass_without_constraints() {
     profiler_Qxx.start();
     Qxx_[t] = d->Lxx;
 
-    Qxx_[t].noalias() += FxTVxx_p_ * d->Fx;
+    Qxx_[t].triangularView<Eigen::Upper>() += FxTVxx_p_ * d->Fx;
     profiler_Qxx.stop();
     if (nu != 0) {
       FuTVxx_p_[t].noalias() = d->Fu.transpose() * Vxx_p;
@@ -864,7 +913,7 @@ void SolverCSQP::backwardPass_without_constraints() {
       profiler_Qu.stop();
       profiler_Quu.start();
       Quu_[t] = d->Luu;
-      Quu_[t].noalias() += FuTVxx_p_[t] * d->Fu;
+      Quu_[t].triangularView<Eigen::Lower>() += FuTVxx_p_[t] * d->Fu;
       profiler_Quu.stop();
       profiler_Qxu.start();
       Qxu_[t] = d->Lxu;
@@ -876,6 +925,11 @@ void SolverCSQP::backwardPass_without_constraints() {
       }
     }
 
+    // Qxx and Quu are symmetric: one triangle computed, mirrored
+    Qxx_[t].triangularView<Eigen::StrictlyLower>() = Qxx_[t].transpose();
+    if (nu != 0) {
+      Quu_[t].triangularView<Eigen::StrictlyUpper>() = Quu_[t].transpose();
+    }
     computeGains(t);
 
     Vx_[t] = Qx_[t];
@@ -884,11 +938,11 @@ void SolverCSQP::backwardPass_without_constraints() {
       // Quuk_[t].noalias() = Quu_[t] * k_[t];
       Vx_[t].noalias() -= K_[t].transpose() * Qu_[t];
       profiler_Vxx.start();
-      Vxx_[t].noalias() -= Qxu_[t] * K_[t];
+      Vxx_[t].triangularView<Eigen::Upper>() -= Qxu_[t] * K_[t];
       profiler_Vxx.stop();
     }
-    Vxx_tmp_ = 0.5 * (Vxx_[t] + Vxx_[t].transpose());
-    Vxx_[t] = Vxx_tmp_;
+    // Vxx is symmetric: its upper triangle, mirrored
+    Vxx_[t].triangularView<Eigen::StrictlyLower>() = Vxx_[t].transpose();
 
     if (!std::isnan(preg_)) {
       Vxx_[t].diagonal().array() += preg_;
@@ -952,7 +1006,8 @@ void SolverCSQP::backwardPass_mt() {
     Qxx_[t].diagonal().array() += sigma_;
     if (t > 0 && nc != 0) {
       tmp_rhoGx_mat_[t].noalias() = rho_vec_[t].asDiagonal() * d->Gx;
-      Qxx_[t].noalias() += d->Gx.transpose() * tmp_rhoGx_mat_[t];
+      Qxx_[t].triangularView<Eigen::Upper>() +=
+          d->Gx.transpose() * tmp_rhoGx_mat_[t];
     }
 
     if (nu != 0) {
@@ -965,7 +1020,8 @@ void SolverCSQP::backwardPass_mt() {
       Quu_[t].diagonal().array() += sigma_;
       if (nc != 0) {
         tmp_rhoGu_mat_[t].noalias() = rho_vec_[t].asDiagonal() * d->Gu;
-        Quu_[t].noalias() += d->Gu.transpose() * tmp_rhoGu_mat_[t];
+        Quu_[t].triangularView<Eigen::Lower>() +=
+            d->Gu.transpose() * tmp_rhoGu_mat_[t];
       }
       if (!std::isnan(dreg_)) {
         Quu_[t].diagonal().array() += dreg_;
@@ -986,18 +1042,23 @@ void SolverCSQP::backwardPass_mt() {
 
     const Eigen::MatrixXd& Vxx_p = Vxx_[t + 1];
     FxTVxx_p_.noalias() = d->Fx.transpose() * Vxx_p;
-    Qxx_[t].noalias() += FxTVxx_p_ * d->Fx;
+    Qxx_[t].triangularView<Eigen::Upper>() += FxTVxx_p_ * d->Fx;
 
     Vxx_fs_[t].noalias() = Vxx_[t + 1] * fs_[t + 1];
     tmp_Vx_ = Vxx_fs_[t] + Vx_[t + 1];
     Qx_[t].noalias() += d->Fx.transpose() * tmp_Vx_;
     if (nu != 0) {
       FuTVxx_p_[0].noalias() = d->Fu.transpose() * Vxx_p;
-      Quu_[t].noalias() += FuTVxx_p_[0] * d->Fu;
+      Quu_[t].triangularView<Eigen::Lower>() += FuTVxx_p_[0] * d->Fu;
       Qu_[t].noalias() += d->Fu.transpose() * tmp_Vx_;
       Qxu_[t].noalias() += FxTVxx_p_ * d->Fu;
     }
 
+    // Qxx and Quu are symmetric: one triangle computed, mirrored
+    Qxx_[t].triangularView<Eigen::StrictlyLower>() = Qxx_[t].transpose();
+    if (nu != 0) {
+      Quu_[t].triangularView<Eigen::StrictlyUpper>() = Quu_[t].transpose();
+    }
     computeGains(t);
     Vx_[t] = Qx_[t];
     Vxx_[t] = Qxx_[t];
@@ -1005,14 +1066,10 @@ void SolverCSQP::backwardPass_mt() {
       // Quuk_[t].noalias() = Quu_[t] * k_[t];
       Vx_[t].noalias() -= K_[t].transpose() * Qu_[t];
 
-      Vxx_[t].noalias() -= Qxu_[t] * K_[t];
+      Vxx_[t].triangularView<Eigen::Upper>() -= Qxu_[t] * K_[t];
     }
-    // The commented version is theoretically slower.
-    // Vxx_tmp_ = 0.5 * (Vxx_[t] + Vxx_[t].transpose());
-    Vxx_tmp_.triangularView<Eigen::Upper>() =
-        (0.5 * (Vxx_[t] + Vxx_[t].transpose())).triangularView<Eigen::Upper>();
-    // Vxx_[t] = Vxx_tmp_;
-    Vxx_[t] = Vxx_tmp_.selfadjointView<Eigen::Upper>();
+    // Vxx is symmetric: its upper triangle, mirrored
+    Vxx_[t].triangularView<Eigen::StrictlyLower>() = Vxx_[t].transpose();
 
     if (!std::isnan(preg_)) {
       Vxx_[t].diagonal().array() += preg_;
@@ -1241,7 +1298,7 @@ void SolverCSQP::update_lagrangian_parameters(const int iter) {
     dx_[t] = dxtilde_[t];
     du_[t] = dutilde_[t];
 
-    if (iter % rho_update_interval_ == 0) {
+    if (iter % rho_update_interval_ == 0 || is_termination_check(iter)) {
       if (update_rho_with_heuristic_) {
         tmp_dual_cwise_[t] = rho_vec_[t].cwiseProduct(z_[t] - z_prev_[t]);
         norm_dual_ =
@@ -1257,12 +1314,12 @@ void SolverCSQP::update_lagrangian_parameters(const int iter) {
             std::max(norm_dual_rel_, y_[t].lpNorm<Eigen::Infinity>());
       } else {
         tmp_dual_cwise_[t] = rho_vec_[t].cwiseProduct(z_[t] - z_prev_[t]);
-        norm_dual_ = std::max(
-            norm_dual_,
-            (d->Gx.transpose() * tmp_dual_cwise_[t]).lpNorm<Eigen::Infinity>());
-        norm_dual_ = std::max(
-            norm_dual_,
-            (d->Gu.transpose() * tmp_dual_cwise_[t]).lpNorm<Eigen::Infinity>());
+        norm_dual_ = std::max(norm_dual_, d->Gx.transpose()
+                                              .lazyProduct(tmp_dual_cwise_[t])
+                                              .lpNorm<Eigen::Infinity>());
+        norm_dual_ = std::max(norm_dual_, d->Gu.transpose()
+                                              .lazyProduct(tmp_dual_cwise_[t])
+                                              .lpNorm<Eigen::Infinity>());
         norm_primal_ = std::max(
             norm_primal_, (tmp_Cdx_Cdu_[t] - z_[t]).lpNorm<Eigen::Infinity>());
 
@@ -1270,12 +1327,12 @@ void SolverCSQP::update_lagrangian_parameters(const int iter) {
                                     tmp_Cdx_Cdu_[t].lpNorm<Eigen::Infinity>());
         norm_primal_rel_ =
             std::max(norm_primal_rel_, z_[t].lpNorm<Eigen::Infinity>());
-        norm_dual_rel_ =
-            std::max(norm_dual_rel_,
-                     (d->Gx.transpose() * y_[t]).lpNorm<Eigen::Infinity>());
-        norm_dual_rel_ =
-            std::max(norm_dual_rel_,
-                     (d->Gu.transpose() * y_[t]).lpNorm<Eigen::Infinity>());
+        norm_dual_rel_ = std::max(
+            norm_dual_rel_,
+            d->Gx.transpose().lazyProduct(y_[t]).lpNorm<Eigen::Infinity>());
+        norm_dual_rel_ = std::max(
+            norm_dual_rel_,
+            d->Gu.transpose().lazyProduct(y_[t]).lpNorm<Eigen::Infinity>());
       }
     }
   }
@@ -1300,7 +1357,7 @@ void SolverCSQP::update_lagrangian_parameters(const int iter) {
                     .cwiseMin(m_T->get_g_ub() - d_T->g);
     y_.back() += rho_vec_.back().cwiseProduct(z_relaxed_.back() - z_.back());
 
-    if (iter % rho_update_interval_ == 0) {
+    if (iter % rho_update_interval_ == 0 || is_termination_check(iter)) {
       if (update_rho_with_heuristic_) {
         tmp_dual_cwise_.back() =
             rho_vec_.back().cwiseProduct(z_.back() - z_prev_.back());
@@ -1320,7 +1377,8 @@ void SolverCSQP::update_lagrangian_parameters(const int iter) {
         tmp_dual_cwise_.back() =
             rho_vec_.back().cwiseProduct(z_.back() - z_prev_.back());
         norm_dual_ =
-            std::max(norm_dual_, (d_T->Gx.transpose() * tmp_dual_cwise_.back())
+            std::max(norm_dual_, d_T->Gx.transpose()
+                                     .lazyProduct(tmp_dual_cwise_.back())
                                      .lpNorm<Eigen::Infinity>());
         norm_primal_ = std::max(
             norm_primal_,
@@ -1330,9 +1388,10 @@ void SolverCSQP::update_lagrangian_parameters(const int iter) {
             norm_primal_rel_, tmp_Cdx_Cdu_.back().lpNorm<Eigen::Infinity>());
         norm_primal_rel_ =
             std::max(norm_primal_rel_, z_.back().lpNorm<Eigen::Infinity>());
-        norm_dual_rel_ = std::max(
-            norm_dual_rel_,
-            (d_T->Gx.transpose() * y_.back()).lpNorm<Eigen::Infinity>());
+        norm_dual_rel_ =
+            std::max(norm_dual_rel_, d_T->Gx.transpose()
+                                         .lazyProduct(y_.back())
+                                         .lpNorm<Eigen::Infinity>());
       }
     }
   }
@@ -1361,7 +1420,8 @@ double SolverCSQP::tryStep(const double steplength) {
 
   for (std::size_t t = 0; t < T; ++t) {
     const std::shared_ptr<crocoddyl::ActionModelAbstract>& m = models[t];
-    m->get_state()->integrate(xs_[t], steplength * dx_[t], xs_try_[t]);
+    dx_step_.noalias() = steplength * dx_[t];
+    m->get_state()->integrate(xs_[t], dx_step_, xs_try_[t]);
     const std::size_t nu = m->get_nu();
 
     if (nu != 0) {
@@ -1374,8 +1434,8 @@ double SolverCSQP::tryStep(const double steplength) {
   const std::shared_ptr<crocoddyl::ActionDataAbstract>& d_ter =
       problem_->get_terminalData();
 
-  m_ter->get_state()->integrate(xs_.back(), steplength * dx_.back(),
-                                xs_try_.back());
+  dx_step_.noalias() = steplength * dx_.back();
+  m_ter->get_state()->integrate(xs_.back(), dx_step_, xs_try_.back());
 
 #ifdef CROCODDYL_WITH_MULTITHREADING
 #pragma omp parallel for num_threads(problem_->get_nthreads()) \

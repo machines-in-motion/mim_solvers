@@ -17,11 +17,11 @@ jobs:
           app-id: ${{ secrets.GEPETTO_NIX_APP_ID }}
           private-key: ${{ secrets.GEPETTO_NIX_APP_PRIVATE_KEY }}
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           token: ${{ steps.app-token.outputs.token }}
       - name: Setup Nix
-        uses: cachix/install-nix-action@v31
+        uses: cachix/install-nix-action@v32
       - name: Update flake inputs
         uses: mic92/update-flake-inputs@v1
         with:

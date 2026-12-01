@@ -8,7 +8,12 @@
     inputs.gepetto.lib.mkFlakoboros inputs (
       { lib, ... }:
       {
-        extraDevPyPackages = [ "mim-solvers" ];
+        # extraDevPyPackages = [ "mim-solvers" ];
+        extraPyPackages = [
+          "pytest"
+          "mim-solvers"
+        ];
+        extraPackages = [ "colcon" ];
         overrideAttrs.mim-solvers = {
           patches = [ ];
           src = lib.fileset.toSource {
