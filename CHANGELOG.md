@@ -9,6 +9,8 @@ Releases are available on the [github repository](https://github.com/machines-in
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-01
+
 - csqp: expose `rho_min`, `rho_max` and `rho_sparse_base` (getters, setters
   and python properties)
 - csqp: `reset_direction()` zeroes the search direction (rejects a step from
@@ -174,7 +176,8 @@ Implementation of numerical solvers used in the Machines in Motion Laboratory.
 
 ## Git changelogs
 
-[Unreleased]: https://github.com/machines-in-motion/mim_solvers/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/machines-in-motion/mim_solvers/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/machines-in-motion/mim_solvers/compare/v0.3.0...v1.0.0
 [0.3.0]: https://github.com/machines-in-motion/mim_solvers/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/machines-in-motion/mim_solvers/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/machines-in-motion/mim_solvers/compare/v0.1.0...v0.1.1
