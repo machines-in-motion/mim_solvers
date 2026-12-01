@@ -20,6 +20,8 @@ Releases are available on the [github repository](https://github.com/machines-in
   every `rho_update_interval` iterations
 - csqp: no heap allocation in an SQP iteration (profiler watchers built
   once, residual norms and line-search step without temporaries)
+- csqp: Riccati sweeps compute one triangle of the symmetric `Qxx`, `Quu`
+  and `Vxx` products, then mirror it (about 40 % less time in these products)
 
 ## [0.3.0] - 2026-04-18
 
